@@ -7,6 +7,7 @@
 * Laws over any number of turns accept code that can reach cut off functions, or functions defined by `partial_fixpoint` or well-founded recursion, whose equivariance proofs failed
 * Apply a group's `options` to what Lean builds on demand from imported modules, such as a function's `induct` principle and equations
 * Raise when a law has the name and arity of a function defined before it in its module
+* Cut off calls into a module that cannot be loaded when the module or the called function is cut off, such as `Dict`, which a deprecated clause of `Enum.group_by/3` still calls
 
 ## v0.3.0 (2026-12-12)
 

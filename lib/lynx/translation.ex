@@ -843,6 +843,20 @@ defmodule Lynx.Translation do
          span_anno
        ) do
     location = fn -> source_location(span_anno, translation.modules[caller].file) end
+
+    if missing_cutoff?(translation, module, function, arity) do
+      # A cut off function of a module that cannot be loaded, such as one a
+      # deprecated clause still names after its removal, is cut off without
+      # loading the module.
+      translation = put_in(translation.modules[module], missing_module_data())
+      translation = define_cutoff(translation, module, function, arity)
+      {{:pure, false}, translation.funs, translation}
+    else
+      translate_loaded_remote(translation, module, function, arity, location)
+    end
+  end
+
+  defp translate_loaded_remote(translation, module, function, arity, location) do
     {target, translation} = fetch_module!(translation, module, location)
 
     cond do
@@ -966,6 +980,34 @@ defmodule Lynx.Translation do
         data = load_module!(module, location)
         {data, put_in(translation.modules[module], data)}
     end
+  end
+
+  # Modules are loaded once, so a module already known is not missing.
+  defp missing_cutoff?(translation, module, function, arity) do
+    cut?(translation, module, function, arity) and
+      (match?(%{^module => %{missing: true}}, translation.modules) or
+         (not Map.has_key?(translation.modules, module) and which_beam(module) == :non_existing and
+            not recorded?(module)))
+  end
+
+  defp recorded?(module) do
+    Process.whereis(Lynx.Recorder) != nil and Lynx.Recorder.fetch(module) != :error
+  end
+
+  # What a module that cannot be loaded holds: only the cut off functions
+  # its callers name, which `assemble/1` joins to it.
+  defp missing_module_data do
+    %{
+      definitions: %{},
+      exports: MapSet.new(),
+      beam_exports: MapSet.new(),
+      protocol: nil,
+      translations: %{},
+      literals: %{},
+      laws: [],
+      file: "nofile",
+      missing: true
+    }
   end
 
   defp cut?(translation, module, function, arity) do

@@ -1770,6 +1770,53 @@ defmodule Lynx.TranslationTest do
              ]
     end
 
+    test "cuts off calls into a cut-off module that cannot be loaded" do
+      # As `Enum.group_by/3`'s deprecated clause still calls `Dict`.
+      entry =
+        cerl("""
+        -module(example).
+        -export([entry/1]).
+        entry(X) -> {missing_module:first(X), missing_module:second(X, X)}.
+        """)
+
+      assert_raise CompileError, ~r/unknown module :missing_module/, fn ->
+        Translation.new()
+        |> Translation.add({"example.erl", entry})
+        |> Translation.translate(:example, [{:entry, 1}])
+      end
+
+      # `cutoff` checks that a module it names exists, but not a function's.
+      for cutoffs <- [
+            [:missing_module],
+            [{:missing_module, :first, 1}, {:missing_module, :second, 2}]
+          ] do
+        translation =
+          Translation.new(cutoffs: cutoffs)
+          |> Translation.add({"example.erl", entry})
+          |> Translation.translate(:example, [{:entry, 1}])
+
+        assert Enum.sort(Map.keys(translation.cut)) ==
+                 [{:missing_module, :first, 1}, {:missing_module, :second, 2}]
+      end
+
+      translation =
+        Translation.new(cutoffs: [:missing_module])
+        |> Translation.add({"example.erl", entry})
+        |> Translation.translate(:example, [{:entry, 1}])
+
+      assert [
+               %{
+                 "module" => "Erlang.missing_module._cutoffs",
+                 "contents" => [
+                   %{"name" => "first", "body" => %{"kind" => "cutoff"}},
+                   %{"name" => "second", "body" => %{"kind" => "cutoff"}}
+                 ]
+               },
+               %{"module" => "Erlang.example", "imports" => ["Erlang.missing_module._cutoffs"]}
+               | _
+             ] = Translation.assemble(translation)
+    end
+
     test "rejects cutoffs that are neither modules nor functions" do
       assert_raise ArgumentError,
                    "cutoffs must be modules or {module, function, arity}, got: {:erlang, :abs}",
