@@ -64,6 +64,10 @@ started or ask your coding agent to run `mix help Lynx`.
     a given outcome in a concurrent program is possible within one of its executions
     (instead of all of its executions) by using `reaches:` instead of `ensures:`
 
+  * **Equations** - `equates: {left, right}` states that two expressions run
+    alike, returning and raising the same, even where they call function values
+    that may not return, which a comparison under `ensures:` cannot state
+
   * **Servers** (aka model checking) - `server_law` checks GenServers together
     with the clients that use them. Bounded laws define a number of clients and
     of turns and can check invariants and final states of every run. A law with

@@ -18,7 +18,7 @@ defmodule Lynx.Translation do
   # function values or read their information, are otherwise pure.
   # The helpers a theorem calls, each as `%{"name" => name}`, to which
   # assembling adds its purity and whether it dispatches.
-  @helper_keys ["requires", "ensures", "reaches"]
+  @helper_keys ["requires", "ensures", "reaches", "lhs", "rhs"]
 
   @runtime_purity %{
     {:erlang, :spawn, 1} => {:concurrent, false},
@@ -179,7 +179,8 @@ defmodule Lynx.Translation do
   Translates the given laws of a module and their reachable helpers.
 
   Each law is a map with `:name` (`{name, vars}`, with `Lynx.Var` arguments),
-  one of `:ensures` and `:reaches` (the predicate function name), an
+  one of `:ensures` and `:reaches` (the predicate function name) or `:equates`
+  (a pair of function names, whose translations the theorem equates), an
   optional `:requires` (the precondition function name), and `:proof` (a binary
   or `Lynx.Lean`). Laws over servers also have `:servers` and `:clients`, keyword
   lists from names to `{module, argument}`, `:bound` (`[turns: k,
@@ -238,7 +239,7 @@ defmodule Lynx.Translation do
 
   defp law!(%{name: {name, params}} = law) when is_atom(name) and is_list(params) do
     for key <- Map.keys(law),
-        key not in ~w(name requires ensures reaches invariants publishes history proof servers clients bound trust)a do
+        key not in ~w(name requires ensures reaches equates invariants publishes history proof servers clients bound trust)a do
       raise ArgumentError, "unknown law key #{inspect(key)} in #{inspect(law)}"
     end
 
@@ -258,7 +259,18 @@ defmodule Lynx.Translation do
         Keyword.get(law[:bound], :turns) == :infinity
 
     {kind, helper} =
-      case Map.to_list(Map.take(law, [:ensures, :reaches])) do
+      case Map.to_list(Map.take(law, [:ensures, :reaches, :equates])) do
+        [{:equates, {left, right}}] when is_atom(left) and is_atom(right) ->
+          if Map.has_key?(law, :servers) do
+            raise ArgumentError, "law #{name} runs servers, so it accepts no :equates"
+          end
+
+          {:equates, {left, right}}
+
+        [{:equates, other}] ->
+          raise ArgumentError,
+                "law #{name} :equates must be a pair of function names, got: #{inspect(other)}"
+
         [{kind, helper}] when is_atom(helper) ->
           {kind, helper}
 
@@ -270,10 +282,11 @@ defmodule Lynx.Translation do
           {nil, nil}
 
         [] ->
-          raise ArgumentError, "law #{name} requires an :ensures or :reaches function name"
+          raise ArgumentError,
+                "law #{name} requires an :ensures, :reaches or :equates function name"
 
         _ ->
-          raise ArgumentError, "law #{name} accepts only one of :ensures and :reaches"
+          raise ArgumentError, "law #{name} accepts only one of :ensures, :reaches and :equates"
       end
 
     requires =
@@ -456,9 +469,18 @@ defmodule Lynx.Translation do
       })
 
     theorem =
-      if kind,
-        do: Map.put(theorem, Atom.to_string(kind), %{"name" => Atom.to_string(helper)}),
-        else: theorem
+      case {kind, helper} do
+        {nil, _} ->
+          theorem
+
+        {:equates, {left, right}} ->
+          theorem
+          |> Map.put("lhs", %{"name" => Atom.to_string(left)})
+          |> Map.put("rhs", %{"name" => Atom.to_string(right)})
+
+        {kind, helper} ->
+          Map.put(theorem, Atom.to_string(kind), %{"name" => Atom.to_string(helper)})
+      end
 
     {{name, length(params)}, theorem, server}
   end
@@ -1536,6 +1558,38 @@ defmodule Lynx.Translation do
           :ok
       end
 
+      # The sides of an equation are stated equal as computations, so both
+      # return `Except` or both run with the process environment, the same
+      # requests then giving the same results. Concurrent sides are runs of
+      # many processes, which an equation would not compare as programs.
+      case law do
+        %{"lhs" => left, "rhs" => right} ->
+          levels = {helper_level(left, dispatcher_purity), helper_level(right, dispatcher_purity)}
+
+          case levels do
+            {"concurrent", _} ->
+              equation_error!(law, "its left side runs concurrent code")
+
+            {_, "concurrent"} ->
+              equation_error!(law, "its right side runs concurrent code")
+
+            {"sequential", "sequential"} ->
+              :ok
+
+            {"sequential", _} ->
+              equation_error!(law, "only its left side runs sequential code")
+
+            {_, "sequential"} ->
+              equation_error!(law, "only its right side runs sequential code")
+
+            {_, _} ->
+              :ok
+          end
+
+        %{} ->
+          :ok
+      end
+
       # A law over no variables, unless it runs concurrent code, checks the
       # result of a single evaluation, as a test would.
       case law do
@@ -1618,6 +1672,13 @@ defmodule Lynx.Translation do
     do: Atom.to_string(join_purity(String.to_existing_atom(purity), dispatcher_purity))
 
   defp helper_level(%{"purity" => purity}, _dispatcher_purity), do: purity
+
+  defp equation_error!(law, reason) do
+    raise CompileError,
+      description:
+        "law #{law["name"]} equates sides that must both return without a process, " <>
+          "or both run sequential code, but #{reason}"
+  end
 
   # Where a law's proof is written when it is a Lynx.Lean value, and otherwise
   # the file of the law's module.

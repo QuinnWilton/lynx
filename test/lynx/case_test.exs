@@ -87,6 +87,72 @@ defmodule Lynx.CaseTest do
     assert output =~ "Enumerable.File.Stream.reduce/3"
   end
 
+  test "equations state that two expressions run alike, raises and function values included" do
+    defmodule Equations do
+      use ExUnit.Case, register: false
+      use Lynx.Case
+
+      def double(x), do: x + x
+      def twice(f, x), do: f.(f.(x))
+      def first([head | _tail]), do: head
+
+      laws "equations" do
+        # Pure sides are equal outright, raise for raise: `double(:a)`
+        # raises `badarith` as `:a + :a` does.
+        law doubled(x),
+          equates: {double(x), x + x},
+          proof: ~LEAN"rfl"
+
+        # Sides that call a function value are equal at every depth past a
+        # bound, whether or not the calls return.
+        law twice_twice(f, x),
+          equates: {twice(f, x), f.(f.(x))},
+          proof: ~LEAN"exact ⟨0, fun _ _ => rfl⟩"
+
+        law first_head(list),
+          requires: is_list(list) and list != [],
+          equates: {first(list), hd(list)},
+          proof: ~LEAN"""
+          cases list <;> simp_all [«first_head:requires/1», Erlang.erlang.«is_list/1»,
+            Erlang.erlang.«/=/2», Lynx.Except.andAlso, Lynx.Term.true]
+          rfl
+          """
+
+        # Sides that both read the process environment are equal as
+        # programs, making the same requests.
+        law got(key),
+          equates: {Process.get(key), Process.get(key, nil)},
+          proof:
+            ~LEAN"exact ⟨0, fun _ _ => by simp only [Lynx.apply_eq, «got:lhs/1», «got:rhs/1»]; rw [Elixir.Process.«get/1»]⟩"
+
+        # Two sides that differ on a raise do not prove equal.
+        law not_equal(list),
+          equates: {first(list), hd(list)},
+          proof: ~LEAN"rfl"
+      end
+
+      # A side that reads the process environment equates nothing that
+      # does not.
+      laws "mixed equations" do
+        law mixed(key), equates: {Process.get(key), key}
+      end
+    end
+
+    output =
+      capture_io(fn ->
+        send(self(), {:equation_results, ExUnit.run([Equations])})
+      end)
+
+    assert_receive {:equation_results, results}
+    assert results == %{failures: 2, skipped: 0, total: 2, excluded: 0}, output
+    assert output =~ "proof for law not_equal(list) failed"
+    refute output =~ "got(key) failed"
+    assert output =~ "only its left side runs sequential code"
+    refute output =~ "doubled(x) failed"
+    refute output =~ "twice_twice(f, x) failed"
+    refute output =~ "first_head(list) failed"
+  end
+
   test "termination suffixes, depth bounds and Lean warnings of verified laws" do
     defmodule Suffixes do
       use ExUnit.Case, register: false
@@ -416,6 +482,29 @@ defmodule Lynx.CaseTest do
       end
     end
 
+    test "equations return true when both sides return or raise alike" do
+      defmodule CallableEquation do
+        use ExUnit.Case, register: false
+        use Lynx.Case
+
+        laws "callable equations" do
+          law same(x), equates: {div(1, x), div(1, x)}
+          law shifted(x), requires: is_integer(x), equates: {x, x + 1}
+        end
+      end
+
+      assert CallableEquation.same(1)
+      assert CallableEquation.same(0)
+
+      assert_raise RuntimeError,
+                   "law shifted/1 equates sides that ran differently: {:ok, 1} and {:ok, 2}",
+                   fn -> CallableEquation.shifted(1) end
+
+      assert_raise ArgumentError, "law shifted/1 requires returned false", fn ->
+        CallableEquation.shifted(:a)
+      end
+    end
+
     test "a failed precondition does not evaluate the expected expression" do
       defmodule Precondition do
         use ExUnit.Case, register: false
@@ -546,7 +635,7 @@ defmodule Lynx.CaseTest do
                    law checked, requires: true
                  end
                end
-             end) == "law requires the :ensures or :reaches option to be given"
+             end) == "law requires the :ensures, :reaches or :equates option to be given"
 
       assert description(fn ->
                defmodule InvalidOptions do
@@ -558,6 +647,28 @@ defmodule Lynx.CaseTest do
                  end
                end
              end) == "law accepts only one of :ensures and :reaches"
+
+      assert description(fn ->
+               defmodule InvalidOptions do
+                 use ExUnit.Case, register: false
+                 use Lynx.Case
+
+                 laws "invalid" do
+                   law checked(x), ensures: true, equates: {x, x}
+                 end
+               end
+             end) == "law accepts only one of :ensures, :reaches and :equates"
+
+      assert description(fn ->
+               defmodule InvalidOptions do
+                 use ExUnit.Case, register: false
+                 use Lynx.Case
+
+                 laws "invalid" do
+                   law checked(x), equates: x
+                 end
+               end
+             end) == "law :equates must be a pair {left, right} of expressions"
 
       assert description(fn ->
                defmodule InvalidOptions do

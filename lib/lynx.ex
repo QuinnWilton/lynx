@@ -629,6 +629,7 @@ defmodule Lynx do
           optional(:requires) => atom(),
           optional(:ensures) => atom(),
           optional(:reaches) => atom(),
+          optional(:equates) => {atom(), atom()},
           optional(:servers) => [{atom(), {module(), term()}}],
           optional(:clients) => [{atom(), {module(), term()}}],
           optional(:bound) => keyword() | :infinity,
@@ -810,6 +811,10 @@ defmodule Lynx do
       concurrent code that returns exactly `true` in some run, whenever the
       precondition holds in every run. See "Existential quantification of
       concurrent programs" below.
+
+    * `:equates` — instead of `:ensures`, a pair `{left, right}` of names of
+      functions of `module` over the law's variables, whose translations the
+      law states equal. See "Equations" in `Lynx.Case.law/2`.
 
     * `:requires` (optional) — the name of the precondition function of
       `module`. Omit it for an unconditional law.

@@ -105,6 +105,18 @@ defmodule Lynx.Case do
       proves a single run, so use one law per outcome. See "Existential
       quantification of concurrent programs" in `Lynx`.
 
+    * `:equates` — instead of `:ensures`, a pair `{left, right}` of Elixir
+      expressions that run alike whenever the precondition holds: the law states
+      that their translations are equal in Lean, outcome for outcome, so each
+      returns what the other returns and raises what the other raises, and one
+      reaches a cut-off function or runs out of depth exactly when the other
+      does. Unlike `:ensures`, it holds of code that need not return, such as a
+      call of any function value. Neither side may run concurrent code, and
+      a side runs sequential code only if the other does, the two then making
+      the same requests of the process environment. When either is not pure,
+      it is stated, as `:ensures` is, at every depth past some bound. See
+      "Equations" below.
+
     * `:proof` (optional) — a `Lynx.Lean` value containing the Lean tactic proof,
       usually built with `~LEAN`. Both inline and heredoc sigils are accepted.
       Defaults to `rfl`, which only proves goals that hold by definitional equality.
@@ -118,15 +130,40 @@ defmodule Lynx.Case do
 
   The expressions become the private predicate functions `name:requires/n` and
   `name:ensures/n`, or `name:reaches/n` for `:reaches`, which proofs refer to as
-  `«name:requires/n»` and `«name:ensures/n»` or `«name:reaches/n»`.
+  `«name:requires/n»` and `«name:ensures/n»` or `«name:reaches/n»`. The sides of
+  `:equates` become `name:lhs/n` and `name:rhs/n`.
+
+  ## Equations
+
+  A law that `:ensures` a comparison, such as `f(x) === g(x)`, holds only where
+  both sides return: a raise on both sides makes the comparison raise, and a
+  cut-off function or a function value that runs out of depth ends it with
+  `Lynx.Exception.exhausted`, which no handler catches. `:equates` states the
+  equation itself, so it holds of code that raises, and of code calling
+  function values that may not return:
+
+      law map_new(list, fun),
+        requires: is_list(list) and is_function(fun, 1),
+        equates: {Map.new(list, fun), Map.new(Enum.map(list, fun))},
+        proof: ~LEAN"..."
+
+  states, for any canonical `list` and `fun` that the precondition admits,
+
+      ∃ bound, ∀ depth, bound ≤ depth →
+        Lynx.apply «map_new:lhs/2» table depth list fun =
+          Lynx.apply «map_new:rhs/2» table depth list fun
+
+  An equation between a cut-off function's calls holds whatever their
+  arguments, as each is `exhausted`, so check a proof that closes by `rfl`.
 
   ## Executable definition
 
   Besides defining a law, `law/2` also defines a public function that you can
   invoke passing Elixir values. Elixir will then validate said values against the
   given `:requires`, the given `:ensures` or `:reaches`, and return true when
-  both predicates succeed, otherwise it will raise. This is useful to provide
-  counter examples.
+  both predicates succeed, otherwise it will raise. A law with `:equates` returns
+  true when both sides return the same value or raise the same exception. This
+  is useful to provide counter examples.
   """
   defmacro law(call, opts) do
     {law, data, definition} = law_definition(__CALLER__, call, opts)
@@ -164,6 +201,104 @@ defmodule Lynx.Case do
   end
 
   defp law_definition(env, call, opts) do
+    if Keyword.keyword?(opts) and Keyword.has_key?(opts, :equates) do
+      equation_definition(env, call, opts)
+    else
+      property_definition(env, call, opts)
+    end
+  end
+
+  # A law stating that two expressions run alike: its sides are helpers of
+  # their own, `name:lhs` and `name:rhs`, which the theorem equates.
+  defp equation_definition(env, call, opts) do
+    {name, args, params} = law_call(env, call)
+
+    for key <- [:ensures, :reaches], Keyword.has_key?(opts, key) do
+      compile_error!(env, "law accepts only one of :ensures, :reaches and :equates")
+    end
+
+    {left, right} =
+      case Keyword.fetch!(opts, :equates) do
+        {left, right} -> {left, right}
+        _ -> compile_error!(env, "law :equates must be a pair {left, right} of expressions")
+      end
+
+    {_expected, _reaches?, proof} =
+      law_options(env, Keyword.put(Keyword.delete(opts, :equates), :ensures, true), [])
+
+    requires_name = :"#{name}:requires"
+    left_name = :"#{name}:lhs"
+    right_name = :"#{name}:rhs"
+    requires = Keyword.get(opts, :requires, true)
+
+    law = %{name: {name, Enum.map(params, &Lynx.var/1)}, equates: {left_name, right_name}}
+
+    law =
+      if Keyword.has_key?(opts, :requires),
+        do: Map.put(law, :requires, requires_name),
+        else: law
+
+    law =
+      quote do
+        %{
+          unquote_splicing(Macro.escape(Map.to_list(law))),
+          proof: Lynx.Case.__proof__(unquote(proof))
+        }
+      end
+
+    helper_args =
+      Enum.map(args, &Macro.update_meta(&1, fn meta -> Keyword.put(meta, :generated, true) end))
+
+    requires_message = "law #{name}/#{length(args)} requires returned "
+    equates_message = "law #{name}/#{length(args)} equates sides that ran differently: "
+
+    body =
+      quote generated: true do
+        case unquote(requires_name)(unquote_splicing(args)) do
+          true ->
+            left = Lynx.Case.__outcome__(fn -> unquote(left_name)(unquote_splicing(args)) end)
+            right = Lynx.Case.__outcome__(fn -> unquote(right_name)(unquote_splicing(args)) end)
+
+            case left === right do
+              true ->
+                true
+
+              false ->
+                raise RuntimeError,
+                      unquote(equates_message) <> inspect(left) <> " and " <> inspect(right)
+            end
+
+          value ->
+            raise ArgumentError, unquote(requires_message) <> inspect(value)
+        end
+      end
+
+    definition =
+      quote do
+        unquote(
+          quote generated: true do
+            defp unquote(requires_name)(unquote_splicing(helper_args)), do: unquote(requires)
+            defp unquote(left_name)(unquote_splicing(helper_args)), do: unquote(left)
+            defp unquote(right_name)(unquote_splicing(helper_args)), do: unquote(right)
+          end
+        )
+
+        def unquote(name)(unquote_splicing(args)), do: unquote(body)
+      end
+
+    {law, Keyword.take(opts, [:trust]), definition}
+  end
+
+  @doc false
+  # What running `fun` gives: `{:ok, value}`, or what it raised, for
+  # comparing the sides of an equation when a law is called.
+  def __outcome__(fun) do
+    {:ok, fun.()}
+  catch
+    kind, reason -> {kind, reason}
+  end
+
+  defp property_definition(env, call, opts) do
     {name, args, params} = law_call(env, call)
     {expected, reaches?, proof} = law_options(env, opts, [])
 
@@ -277,7 +412,10 @@ defmodule Lynx.Case do
           {nil, false}
 
         {:error, :error} ->
-          compile_error!(env, "law requires the :ensures or :reaches option to be given")
+          compile_error!(
+            env,
+            "law requires the :ensures, :reaches or :equates option to be given"
+          )
       end
 
     proof =

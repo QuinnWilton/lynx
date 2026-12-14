@@ -74,8 +74,8 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
       command map decl info
     pure (Unhygienic.run `(mutual $decls:command* end))
   | "theorem" => do
-    fields j ["kind", "name", "params", "requires", "ensures", "reaches", "proof", "span",
-      "table", "servers", "clients", "accept", "trust", "unbounded", "unlimited"]
+    fields j ["kind", "name", "params", "requires", "ensures", "reaches", "lhs", "rhs", "proof",
+      "span", "table", "servers", "clients", "accept", "trust", "unbounded", "unlimited"]
     let params ← (← arr j "params").mapM fun p => do
       pure (mkIdent (Name.mkSimple (← p.getStr?)))
     let arity := params.size
@@ -109,17 +109,34 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
     let requirement ← match field j "requires" with
       | .error _ => pure none
       | .ok value => some <$> helperOf value
+    -- An equation between two computations, each as its helper's purity
+    -- states it, both returning `Except` or both sequential, of one type.
+    let equation ← match field j "lhs", field j "rhs" with
+      | .ok lhs, .ok rhs => do
+        if (field j "ensures").isOk || (field j "reaches").isOk then
+          throw "theorems take exactly one of ensures, reaches and an equation"
+        let (left, leftLevel) ← helperOf lhs
+        let (right, rightLevel) ← helperOf rhs
+        let returns (level : String) := level == "pure" || level == "apply"
+        unless (returns leftLevel && returns rightLevel) ||
+            (leftLevel == "sequential" && rightLevel == "sequential") do
+          throw s!"an equation's sides must both return Except or both be sequential, but they are {leftLevel} and {rightLevel}"
+        pure (some (left, right, if leftLevel == "pure" && rightLevel == "pure" then "pure" else leftLevel))
+      | .error _, .error _ => pure none
+      | _, _ => throw "an equation takes both lhs and rhs"
     -- The postcondition, which every run meets, or with `reaches` the property some run meets.
     -- A law over any number of clients and turns states its servers'
     -- invariants instead (`unbounded`).
     let unbounded := (field j "unbounded").isOk || (field j "unlimited").isOk
+    -- An equation states no property of its own either.
+    let stated := unbounded || equation.isSome
     let reaches ← match field j "ensures", field j "reaches" with
       | .ok _, .error _ => pure false
       | .error _, .ok _ => pure true
       | .error _, .error _ =>
-        if unbounded then pure false else throw "theorems take exactly one of ensures and reaches"
+        if stated then pure false else throw "theorems take exactly one of ensures and reaches"
       | .ok _, .ok _ => throw "theorems take exactly one of ensures and reaches"
-    let (ensures, ensuresPurity) ← if unbounded then pure (Unhygienic.run `(True), "pure")
+    let (ensures, ensuresPurity) ← if stated then pure (Unhygienic.run `(True), "pure")
       else helperOf (← field j (if reaches then "reaches" else "ensures"))
     if reaches && ensuresPurity != "concurrent" then
       throw "reaches requires a concurrent property"
@@ -199,7 +216,12 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
         pure (some (someDepth (Unhygienic.run
           `($(mkIdent `Lynx.Servers.safely) $servers [$roles,*] $root))))
       | .error _ => pure none
-    let goal ← if let some goal := unlimitedGoal then pure goal else
+    -- An equation holds directly between pure sides, and otherwise at every
+    -- depth past some bound, as a postcondition does.
+    let equationGoal : Option (TSyntax `term) := equation.map fun (left, right, level) =>
+      eventually level (Unhygienic.run `($left = $right))
+    let goal ← if let some goal := equationGoal then pure goal else
+      if let some goal := unlimitedGoal then pure goal else
       match field j "unbounded", field j "servers" with
       | .ok unbounded, _ => do
         -- A law over any number of clients and turns states that every run,

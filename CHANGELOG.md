@@ -8,6 +8,7 @@
 * Apply a group's `options` to what Lean builds on demand from imported modules, such as a function's `induct` principle and equations
 * Raise when a law has the name and arity of a function defined before it in its module
 * Cut off calls into a module that cannot be loaded when the module or the called function is cut off, such as `Dict`, which a deprecated clause of `Enum.group_by/3` still calls
+* Add `:equates` to `law/2`, a pair of expressions whose translations the law states equal, outcome for outcome, so a law can state an equation between code that raises or calls function values that may not return
 
 ## v0.3.0 (2026-12-12)
 

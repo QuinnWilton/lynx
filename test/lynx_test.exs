@@ -122,9 +122,11 @@ defmodule LynxTest do
             {[%{name: {:law, [Lynx.var(:x)]}, ensures: :truth}],
              "law law requires a :proof, as a binary or Lynx.Lean value"},
             {[%{name: {:law, [Lynx.var(:x)]}, proof: "rfl"}],
-             "law law requires an :ensures or :reaches function name"},
+             "law law requires an :ensures, :reaches or :equates function name"},
             {[%{name: {:law, [Lynx.var(:x)]}, ensures: :truth, reaches: :truth, proof: "rfl"}],
-             "law law accepts only one of :ensures and :reaches"},
+             "law law accepts only one of :ensures, :reaches and :equates"},
+            {[%{name: {:law, [Lynx.var(:x)]}, equates: :truth, proof: "rfl"}],
+             "law law :equates must be a pair of function names, got: :truth"},
             {[%{name: {:law, [Lynx.var(:x), Lynx.var(:x)]}, ensures: :truth, proof: "rfl"}],
              "law parameters must be variables with unique names, got: " <>
                "[%Lynx.Var{name: :x}, %Lynx.Var{name: :x}]"},
